@@ -1,15 +1,10 @@
 pico-8 cartridge // http://www.pico-8.com
 version 43
 __lua__
-x = 64
-y = 80
-s_flip = false
+
 ticks = 0
 
 ground_height = 10 * 8
-
-bubble_x = x
-bubble_y = y - 10
 
 fishes = {}
 plants = {}
@@ -21,7 +16,8 @@ function _init()
 	for i = 1, 50 do
 		local rand_x = rnd() * 128
 		local rand_y = rnd() * 128
-		local f = make_fish(rand_x, rand_y, 1)
+		local rand_age = flr(rnd() * 50)
+		local f = make_fish(rand_x, rand_y, rand_age)
 		add(fishes, f)
 	end
 	
@@ -56,8 +52,7 @@ function _update()
 		if p.dead then del(plants, p) end
 	end
 	
-	bubble_y -= 1.5
-	bubble_x += sin(time() * 2) * 0.8
+
 	y_sort()
 end
 
@@ -88,28 +83,26 @@ states = {
 	eat = 4
 }
 
-local find_food_t = 0
-local eat_t = 0
-
-
 sprite_baby = 17
 sprite_normal = 1
 
-function make_fish(x, y)
+function make_fish(x, y, a)
 	local fish = {
 		x = x,
 		y = y,
+		has_seeked_food = false,
+		seek_food_cd = 2,
+		eat_t = 0,
+		find_food_t = 0,
 		max_age = 80,
-		get_eaten = function(self)
+		eat = function(self)
 			self.dead = true
+			return self.nutrition
 		end,
-		eat_other = function(self, other)
-			other:get_eaten()
-		end,
-		reprod_time = flr(rnd() * 100) + 100, --150 frames
-		aging_factor = rnd() * 0.1,
-		age = 0,
-		eating_speed = 2, -- 2 seconds,
+		reprod_time = flr(rnd() * 500) + 100, --150 frames
+		aging_factor = rnd() * 0.001,
+		age = a,
+		eating_speed = .5, -- 2 seconds,
 		z = flr(rnd() + 0.5),
 		s_flip = false,
 		freq = rnd() * 0.2,
@@ -144,7 +137,15 @@ function make_fish(x, y)
 					
 				end
 				
-				if self.nutrition <= self.hungry_tresh then
+				if self.has_seeked_food then
+					self.seek_food_cd -= 1/33
+					if self.seek_food_cd <= 0 then
+						self.seek_food_cd = 2
+						self.has_seeked_food = false
+					end
+				end
+				
+				if self.nutrition <= self.hungry_tresh and not self.has_seeked_food then
 					self.state = states.seek_food
 				end
 				
@@ -158,13 +159,18 @@ function make_fish(x, y)
 				self.y += dy
 				
 			elseif self.state == states.seek_food then
-				find_food_t += 1/33
-				if find_food_t >= 2 then
-					find_food_t = 0
-					local food = find_food()
+				
+				self.food_target = nil
+				self.find_food_t += 1/33
+				if self.find_food_t >= 2 then
+					self.find_food_t = 0
+					self.has_seeked_food = true
+					local food = find_food(self)
 					if food then
 						self.food_target = food
 						self.state = states.move_to_food
+					else
+						self.state = states.wander
 					end
 					
 				end
@@ -178,6 +184,11 @@ function make_fish(x, y)
 					if l > 1 then
 						self.x += dir_x / l
 						self.y += dir_y / l
+						if dir_x > 0 then
+							self.s_flip = false
+						else
+							self.s_flip = true
+						end
 					else
 						self.state = states.eat
 					end
@@ -185,10 +196,10 @@ function make_fish(x, y)
 				
 			elseif self.state == states.eat then
 				if self.food_target then
-					eat_t += 1/33
-					if self.eating_speed >= eat_t then
-						eat_t = 0
-						local food_nut = self.food_target:eat_tile()
+					self.eat_t += 1/33
+					if  self.eat_t >= self.eating_speed then
+						self.eat_t = 0
+						local food_nut = self.food_target:eat()
 						if food_nut then
 							self.nutrition = food_nut
 						end
@@ -219,7 +230,8 @@ function make_fish(x, y)
 			
 			if self.state == states.seek_food then
 				print("?", self.x + 4, self.y - 4, 8)
-				
+			elseif self.state == states.eat then
+				print("!", self.x + 4, self.y - 4, 8)
 			end
 			--print(self.age, self.x, self.y - 10, 7)
 		end
@@ -255,8 +267,14 @@ end
 function find_food(fish)
 	-- find fish or plant
 	-- if fish is elder, chance to find a small fish
-	
-	-- return pos of food
+	if fish.age > 30 then
+		local young = {}
+	 for f in all(fishes) do
+	  if f.age < 30 and f != fish and not f.dead then add(young, f) end
+	 end
+	 if #young > 0 then return young[flr(rnd(#young)) + 1] end
+		-- return pos of food
+	end
 	if #plants > 0 then
 		local i = flr(rnd() * #plants) + 1
 		return plants[i]
@@ -277,15 +295,14 @@ function make_plant(tx, h)
 		max_h = h,
 		tiles = {},
 		y = 0,
-		eat_tile = function(self)
+		eat = function(self)
 			-- tile at i
 			-- or eat always top most?
 			local t = deli(self.tiles, #self.tiles)
-			
+			if not t then return nil end
 			
 			if #self.tiles == 0 then
 				self.dead = true
-				return
 			end
 			
 			return t.nutrition
